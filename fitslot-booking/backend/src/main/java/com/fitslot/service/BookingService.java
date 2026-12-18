@@ -13,8 +13,10 @@ import com.fitslot.repository.RescheduleLogRepository;
 import com.fitslot.repository.TrainerRepository;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -277,6 +279,46 @@ public class BookingService {
     booking.setStatus(BookingStatus.CANCELLED);
     booking.setCancelledDate(getToday());
     return bookingRepository.save(booking);
+  }
+
+  public List<Map<String, Object>> monthlyReport(String month) {
+    if (month == null || !month.matches("^\\d{4}-\\d{2}$")) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "month must be in YYYY-MM format");
+    }
+    YearMonth yearMonth;
+    try {
+      yearMonth = YearMonth.parse(month);
+    } catch (DateTimeParseException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "month is not a valid calendar month");
+    }
+    List<Booking> bookings = bookingRepository.findBySessionDateBetween(
+        yearMonth.atDay(1), yearMonth.atEndOfMonth());
+
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (ClassCategory category : List.of(ClassCategory.YOGA, ClassCategory.BOXING, ClassCategory.FITNESS)) {
+      int checkedInCount = 0;
+      int cancelledCount = 0;
+      int revenue = 0;
+      for (Booking booking : bookings) {
+        if (booking.getTrainer().getCategory() != category) {
+          continue;
+        }
+        if (booking.getStatus() == BookingStatus.CHECKED_IN) {
+          checkedInCount++;
+          revenue += booking.getPrice() + booking.getRescheduleFee() - booking.getRefundAmount();
+        } else if (booking.getStatus() == BookingStatus.CANCELLED) {
+          cancelledCount++;
+          revenue += booking.getPrice() + booking.getRescheduleFee() - booking.getRefundAmount();
+        }
+      }
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("category", category.name());
+      row.put("checkedInCount", checkedInCount);
+      row.put("cancelledCount", cancelledCount);
+      row.put("revenue", revenue);
+      rows.add(row);
+    }
+    return rows;
   }
 
   private boolean trainerIsBusy(Trainer trainer, LocalDate date, LocalTime start) {

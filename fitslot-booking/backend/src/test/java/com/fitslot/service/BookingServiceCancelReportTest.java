@@ -18,6 +18,8 @@ import com.fitslot.repository.RescheduleLogRepository;
 import com.fitslot.repository.TrainerRepository;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -198,5 +200,94 @@ class BookingServiceCancelReportTest {
     when(bookingRepository.findById(9999L)).thenReturn(Optional.empty());
 
     assertStatus(() -> service.cancelBooking(9999L, "MEMBER"), HttpStatus.NOT_FOUND);
+  }
+
+  private Booking reportBooking(
+      long id,
+      ClassCategory category,
+      BookingStatus status,
+      LocalDate sessionDate,
+      int price,
+      int rescheduleFee,
+      int refundAmount) {
+    Booking booking = booking(id, sessionDate, price);
+    Trainer trainer = trainer(id);
+    trainer.setCategory(category);
+    booking.setTrainer(trainer);
+    booking.setStatus(status);
+    booking.setRescheduleFee(rescheduleFee);
+    booking.setRefundAmount(refundAmount);
+    return booking;
+  }
+
+  @Test
+  void monthlyReport_novemberSampleData_returnsAllCategoriesInOrder() {
+    Booking boxing = reportBooking(
+        16, ClassCategory.BOXING, BookingStatus.CHECKED_IN, LocalDate.of(2026, 11, 28), 220000, 0, 0);
+    Booking fitness = reportBooking(
+        17, ClassCategory.FITNESS, BookingStatus.CANCELLED, LocalDate.of(2026, 11, 20), 300000, 0, 150000);
+    Booking yoga = reportBooking(
+        18, ClassCategory.YOGA, BookingStatus.CHECKED_IN, LocalDate.of(2026, 11, 12), 150000, 0, 0);
+    Booking bookedYoga = reportBooking(
+        19, ClassCategory.YOGA, BookingStatus.BOOKED, LocalDate.of(2026, 11, 15), 185000, 0, 0);
+    when(bookingRepository.findBySessionDateBetween(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30)))
+        .thenReturn(List.of(boxing, fitness, yoga, bookedYoga));
+
+    List<Map<String, Object>> report = service.monthlyReport("2026-11");
+
+    assertThat(report).hasSize(3);
+    assertThat(report).extracting(row -> row.get("category")).containsExactly("YOGA", "BOXING", "FITNESS");
+    assertThat(report.get(0))
+        .containsEntry("checkedInCount", 1)
+        .containsEntry("cancelledCount", 0)
+        .containsEntry("revenue", 150000);
+    assertThat(report.get(1))
+        .containsEntry("checkedInCount", 1)
+        .containsEntry("cancelledCount", 0)
+        .containsEntry("revenue", 220000);
+    assertThat(report.get(2))
+        .containsEntry("checkedInCount", 0)
+        .containsEntry("cancelledCount", 1)
+        .containsEntry("revenue", 150000);
+  }
+
+  @Test
+  void monthlyReport_revenueIncludesRescheduleFeeMinusRefundAndIgnoresBooked() {
+    Booking checkedIn = reportBooking(
+        1, ClassCategory.YOGA, BookingStatus.CHECKED_IN, LocalDate.of(2026, 12, 18), 175000, 35000, 0);
+    Booking cancelled = reportBooking(
+        2, ClassCategory.YOGA, BookingStatus.CANCELLED, LocalDate.of(2026, 12, 23), 150000, 0, 105000);
+    Booking booked = reportBooking(
+        3, ClassCategory.YOGA, BookingStatus.BOOKED, LocalDate.of(2026, 12, 25), 185000, 0, 0);
+    when(bookingRepository.findBySessionDateBetween(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31)))
+        .thenReturn(List.of(checkedIn, cancelled, booked));
+
+    List<Map<String, Object>> report = service.monthlyReport("2026-12");
+
+    assertThat(report.get(0))
+        .containsEntry("checkedInCount", 1)
+        .containsEntry("cancelledCount", 1)
+        .containsEntry("revenue", 255000);
+  }
+
+  @Test
+  void monthlyReport_emptyMonth_returnsThreeZeroRows() {
+    when(bookingRepository.findBySessionDateBetween(LocalDate.of(2027, 2, 1), LocalDate.of(2027, 2, 28)))
+        .thenReturn(List.of());
+
+    List<Map<String, Object>> report = service.monthlyReport("2027-02");
+
+    assertThat(report).extracting(row -> row.get("category")).containsExactly("YOGA", "BOXING", "FITNESS");
+    assertThat(report).allSatisfy(row -> assertThat(row)
+        .containsEntry("checkedInCount", 0)
+        .containsEntry("cancelledCount", 0)
+        .containsEntry("revenue", 0));
+  }
+
+  @Test
+  void monthlyReport_invalidMonth_throws400() {
+    for (String month : new String[] {null, "", "2026-13", "2026-00", "2026-1", "2026/11", "abc"}) {
+      assertStatus(() -> service.monthlyReport(month), HttpStatus.BAD_REQUEST);
+    }
   }
 }
