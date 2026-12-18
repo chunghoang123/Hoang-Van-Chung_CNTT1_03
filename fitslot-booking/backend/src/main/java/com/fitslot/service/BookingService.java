@@ -4,6 +4,7 @@ import com.fitslot.dto.CreateBookingRequest;
 import com.fitslot.exception.ApiException;
 import com.fitslot.model.Booking;
 import com.fitslot.model.BookingStatus;
+import com.fitslot.model.CancelledBy;
 import com.fitslot.model.ClassCategory;
 import com.fitslot.model.RescheduleLog;
 import com.fitslot.model.Trainer;
@@ -13,6 +14,7 @@ import com.fitslot.repository.TrainerRepository;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -228,6 +230,53 @@ public class BookingService {
     result.put("booking", booking);
     result.put("history", history);
     return result;
+  }
+
+  /**
+   * Hủy buổi BOOKED. MEMBER: báo trước >=3 ngày phạt 0%, 1-2 ngày 30%, <=0 ngày 50% (gồm đúng ngày
+   * và buổi đã qua ngày - vắng mặt, Phương án A). GYM: không phạt, hoàn giá + phí đổi lịch.
+   */
+  @Transactional
+  public Booking cancelBooking(Long bookingId, String cancelledBy) {
+    Booking booking = findBooking(bookingId);
+    if (booking.getStatus() != BookingStatus.BOOKED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only BOOKED sessions can be cancelled");
+    }
+    if (cancelledBy == null || cancelledBy.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "cancelledBy is required");
+    }
+    CancelledBy actor;
+    try {
+      actor = CancelledBy.valueOf(cancelledBy);
+    } catch (IllegalArgumentException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "cancelledBy must be MEMBER or GYM");
+    }
+
+    long daysAdvance = ChronoUnit.DAYS.between(getToday(), booking.getSessionDate());
+    int cancelFee;
+    int refundAmount;
+    if (actor == CancelledBy.GYM) {
+      cancelFee = 0;
+      refundAmount = booking.getPrice() + booking.getRescheduleFee();
+    } else {
+      int percent;
+      if (daysAdvance >= 3) {
+        percent = 0;
+      } else if (daysAdvance >= 1) {
+        percent = 30;
+      } else {
+        percent = 50;
+      }
+      cancelFee = roundToThousand(booking.getPrice() * percent / 100);
+      refundAmount = booking.getPrice() - cancelFee;
+    }
+
+    booking.setCancelFee(cancelFee);
+    booking.setRefundAmount(refundAmount);
+    booking.setCancelledBy(actor);
+    booking.setStatus(BookingStatus.CANCELLED);
+    booking.setCancelledDate(getToday());
+    return bookingRepository.save(booking);
   }
 
   private boolean trainerIsBusy(Trainer trainer, LocalDate date, LocalTime start) {
